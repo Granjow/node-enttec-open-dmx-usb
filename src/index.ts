@@ -14,6 +14,8 @@ type Usleep = (microSeconds: number) => unknown
 export class EnttecOpenDMXUSBDevice extends EventEmitter<Events> {
   private shouldBeSending = false
   private sendTimeout: ReturnType<typeof setTimeout> | null = null
+  private sendPromise: Promise<void> | null = null
+  private closePromise: Promise<void> | null = null
   private buffer = Buffer.alloc(513)
   private readonly port: SerialPort
   private readonly usleep: Usleep | null
@@ -37,6 +39,9 @@ export class EnttecOpenDMXUSBDevice extends EventEmitter<Events> {
     })
 
     this.port.on("open", () => {
+      // Closed before the port was open
+      if (this.closePromise !== null) return
+
       this.emit("ready")
       if (startSending) this.startSending(0)
     })
@@ -55,13 +60,15 @@ export class EnttecOpenDMXUSBDevice extends EventEmitter<Events> {
    * @throws When the device is not ready yet.
    */
   startSending(interval = 0) {
+    if (this.closePromise !== null) throw new Error("The device has been closed.")
     if (!this.port.isOpen) throw new Error("The device is not ready yet. Wait for the 'ready' event.")
 
     this.shouldBeSending = true
 
     // eslint-disable-next-line unicorn/consistent-function-scoping
     const send = () => {
-      this._sendUniverse()
+      this.sendPromise = this._sendUniverse()
+      this.sendPromise
         .then(() => {
           if (this.shouldBeSending)
             // eslint-disable-next-line @typescript-eslint/no-misused-promises
@@ -80,6 +87,42 @@ export class EnttecOpenDMXUSBDevice extends EventEmitter<Events> {
     this.shouldBeSending = false
 
     if (this.sendTimeout !== null) clearTimeout(this.sendTimeout)
+  }
+
+  /**
+   * Stop sending and close the serial port.
+   * Waits until a universe that is being sent is complete. May also be called before the device is ready.
+   * The device cannot be used anymore afterwards; calling `close` again returns the same Promise.
+   * @returns A Promise resolved when the port is closed.
+   */
+  close(): Promise<void> {
+    if (this.closePromise === null) this.closePromise = this.closePort()
+    return this.closePromise
+  }
+
+  private async closePort(): Promise<void> {
+    this.stopSending()
+    if (this.sendPromise !== null) await this.sendPromise
+
+    if (this.port.opening) {
+      // Wait until opening has completed or failed
+      await new Promise<void>(resolve => {
+        const done = () => {
+          this.port.off("open", done)
+          this.port.off("error", done)
+          resolve()
+        }
+
+        this.port.once("open", done)
+        this.port.once("error", done)
+      })
+    }
+
+    if (!this.port.isOpen) return
+
+    await new Promise<void>((resolve, reject) => {
+      this.port.close(error => error ? reject(error) : resolve())
+    })
   }
 
   /**

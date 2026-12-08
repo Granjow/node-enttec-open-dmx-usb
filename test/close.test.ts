@@ -11,7 +11,7 @@ const waitForReady = (device: EnttecOpenDMXUSBDevice) => new Promise<void>(resol
 const portOf = (device: EnttecOpenDMXUSBDevice): SerialPort => device["port"]
 const bytesWritten = (device: EnttecOpenDMXUSBDevice): number => (portOf(device).port as any)?.recording.length ?? 0
 
-describe("stopSending()", () => {
+describe("close()", () => {
   const devices: EnttecOpenDMXUSBDevice[] = []
   const createDevice = (path = createMockPort()) => {
     const device = new EnttecOpenDMXUSBDevice(path)
@@ -19,30 +19,24 @@ describe("stopSending()", () => {
     return device
   }
 
-  // The library cannot release the port yet; close it directly so the test process can exit
   afterEach(async () => {
-    for (const device of devices.splice(0)) {
-      device.stopSending()
-      const port = portOf(device)
-      if (port.opening) await new Promise(resolve => port.once("open", resolve))
-      if (port.isOpen) await new Promise(resolve => port.close(resolve))
-    }
+    for (const device of devices.splice(0)) await device.close()
   })
 
-  it("stops sending, without errors", async () => {
+  it("stops sending and closes the port, without errors", async () => {
     const device = createDevice()
     const errors: Error[] = []
     device.on("error", error => errors.push(error))
     await waitForReady(device)
     await delay(20)
 
-    device.stopSending()
-    await delay(10) // a universe being sent completes
+    await device.close()
     const written = bytesWritten(device)
     await delay(20)
 
     assert.ok(written > 0, "has sent before")
-    assert.strictEqual(bytesWritten(device), written, "sends nothing after stopSending()")
+    assert.strictEqual(bytesWritten(device), written, "sends nothing after close()")
+    assert.strictEqual(portOf(device).isOpen, false)
     assert.deepStrictEqual(errors, [])
   })
 
@@ -50,7 +44,7 @@ describe("stopSending()", () => {
     const path = createMockPort()
     const device = createDevice(path)
     await waitForReady(device)
-    device.stopSending()
+    await device.close()
 
     const device2 = createDevice(path)
     const errors: Error[] = []
@@ -63,10 +57,31 @@ describe("stopSending()", () => {
 
   it("can be called before the device is ready", async () => {
     const device = createDevice()
+    let readyCount = 0
+    device.on("ready", () => readyCount++)
 
-    device.stopSending()
+    await device.close()
     await delay(20)
 
     assert.strictEqual(bytesWritten(device), 0, "sends nothing")
+    assert.strictEqual(readyCount, 0, "no ready event")
+    assert.strictEqual(portOf(device).isOpen, false)
+  })
+
+  it("returns the same Promise when called again", async () => {
+    const device = createDevice()
+    await waitForReady(device)
+
+    const first = device.close()
+    assert.strictEqual(device.close(), first)
+    await first
+  })
+
+  it("prevents sending afterwards", async () => {
+    const device = createDevice()
+    await waitForReady(device)
+    await device.close()
+
+    assert.throws(() => device.startSending(), /closed/)
   })
 })

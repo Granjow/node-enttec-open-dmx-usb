@@ -62,6 +62,14 @@ import easySleep from "easy-sleep"
 new DMXDevice(await DMXDevice.getFirstAvailableDevice(), true, easySleep.Thread.usleep)
 ```
 
+## Closing
+`close()` stops sending and closes the serial port, so the process can exit and the port can be opened again.
+It waits until a universe that is being sent is complete, and may be called before the device is ready.
+
+```js
+await device.close()
+```
+
 ## Events
 `ready` - `startSending` may be called.
 
